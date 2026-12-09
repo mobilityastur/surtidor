@@ -40,9 +40,9 @@ const r3 = v => Math.round(v * 1000) / 1000;
 async function descargar() {
   const errores = [];
   for (const url of FUENTES) {
-    for (let intento = 1; intento <= 3; intento++) {
+    for (let intento = 1; intento <= 2; intento++) {
       try {
-        const res = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(120_000) });
+        const res = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(240_000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return JSON.parse(await res.text());
       } catch (e) {
@@ -50,7 +50,7 @@ async function descargar() {
       }
       // curl usa el almacén de certificados del sistema: sirve de respaldo si falla la verificación TLS de Node
       try {
-        const txt = execFileSync('curl', ['-sS', '--fail', '-m', '150', '-H', 'Accept: application/json', '-A', UA, url], { maxBuffer: 256 * 1024 * 1024 }).toString();
+        const txt = execFileSync('curl', ['-sS', '--fail', '--connect-timeout', '20', '-m', '240', '-H', 'Accept: application/json', '-A', UA, url], { maxBuffer: 256 * 1024 * 1024 }).toString();
         return JSON.parse(txt);
       } catch (e) {
         errores.push(`curl ${url} (${intento}): ${String(e.message).split('\n')[0]}`);
@@ -58,7 +58,9 @@ async function descargar() {
       await new Promise(r => setTimeout(r, 5000 * intento));
     }
   }
-  throw new Error('No se pudo descargar:\n' + errores.join('\n'));
+  const err = new Error('No se pudo descargar:\n' + errores.join('\n'));
+  err.descarga = true;
+  throw err;
 }
 
 function mediana(a) {
@@ -192,4 +194,19 @@ async function escribirSiCambia(ruta, txt) {
   await writeFile(ruta, txt);
 }
 
-main().catch(e => { console.error(e.message); process.exit(1); });
+// Si el Ministerio no responde se conservan los últimos datos y la ejecución termina bien, para no mandar
+// un correo cada media hora. Solo falla (y avisa) cuando los datos llevan unas 6 h sin actualizarse,
+// y después una vez al día, a las 9:00, mientras siga sin actualizar.
+async function fallo(e) {
+  console.error(e.message);
+  if (!e.descarga) process.exit(1);
+  let horas = Infinity;
+  try { horas = (Date.now() - Date.parse(JSON.parse(await readFile('data/resumen.json', 'utf8')).generado)) / 3_600_000; } catch {}
+  const madrid = new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(new Date());
+  const h = +madrid.find(p => p.type === 'hour').value, min = +madrid.find(p => p.type === 'minute').value;
+  const avisar = (horas >= 6 && horas < 6.5) || (horas >= 6 && h === 9 && min < 30);
+  const texto = `El servicio del Ministerio no responde. Los datos publicados tienen ${horas === Infinity ? '?' : horas.toFixed(1)} h.`;
+  if (avisar) { console.log(`::error::${texto}`); process.exit(1); }
+  console.log(`::warning::${texto} Se mantienen los últimos datos.`);
+}
+main().catch(fallo);

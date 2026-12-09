@@ -136,7 +136,12 @@ async function cargar() {
     ]);
     st.resumen = res; st.geo = geo; st.hist = hist; st.provs = {}; st.cargado = Date.now();
     const m = /(\d{2})\/(\d{2})\/\d{4} (\d{2}):(\d{2})/.exec(res.fecha || '');
-    $('hora').textContent = m ? `Datos de las ${m[3]}:${m[4]}` : 'Actualizado';
+    const horas = (Date.now() - Date.parse(res.generado)) / 3_600_000;
+    const viejo = horas > 2;
+    const dia = m && viejo && horas > 12 ? `${m[1]}/${m[2]} ` : '';
+    $('hora').textContent = m ? (viejo ? `Sin actualizar desde ${dia}${m[3]}:${m[4]}` : `Datos de las ${m[3]}:${m[4]}`) : 'Actualizado';
+    $('hora').classList.toggle('viejo', viejo);
+    $('hora').title = viejo ? 'El servicio del Ministerio no está respondiendo. Se muestran los últimos precios disponibles.' : '';
   } catch (e) {
     console.error(e);
     $('hora').textContent = 'Sin conexión';

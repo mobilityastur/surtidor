@@ -38,6 +38,7 @@ jobs:
             echo "Sin cambios"
           else
             git commit -m "precios: $(node -p "require('./data/resumen.json').fecha")"
-            git pull --rebase --autostash
+            # si otra ejecución ha subido datos mientras tanto, prevalecen los de esta (son los más recientes)
+            git pull --rebase -X theirs --autostash
             git push
           fi
