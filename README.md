@@ -11,6 +11,10 @@ App web con los precios de gasolina, diésel, GLP y GNC en España: un mapa de p
 - La GitHub Action **Actualizar precios** ejecuta el script y sube los cambios. La lanza cron-job.org cada 30 minutos (con un respaldo propio cada hora). El Ministerio actualiza los precios cada media hora.
 - La web (`index.html`, `app.js`, `styles.css`) es estática, la sirve GitHub Pages y se puede instalar en el móvil.
 
+## Relevo en Europa (Vercel)
+
+Desde diciembre de 2026 el servicio del Ministerio solo acepta conexiones desde la UE, y GitHub Actions se ejecuta en EE. UU. La carpeta `relevo/` es una función de Vercel en Fráncfort (`fra1`) que descarga los precios y los devuelve comprimidos. La actualización la usa si existen los secretos `RELEVO_URL` (la dirección del proyecto en Vercel) y `RELEVO_TOKEN` (la misma clave que la variable `RELEVO_TOKEN` del proyecto en Vercel); si el relevo falla, prueba la conexión directa.
+
 ## Criterios
 
 - **Precio típico** = mediana de las gasolineras de la provincia (no la media ni el máximo, que dependen de unas pocas estaciones).

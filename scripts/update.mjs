@@ -3,6 +3,7 @@
 //   node scripts/update.mjs fichero.json → usa un fichero local (pruebas)
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
 
 const FUENTES = [
   'https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/',
@@ -37,8 +38,32 @@ const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().repla
 const num = s => { if (s == null || s === '') return null; const v = parseFloat(String(s).replace(',', '.')); return Number.isFinite(v) ? v : null; };
 const r3 = v => Math.round(v * 1000) / 1000;
 
+// Relevo en Fráncfort (carpeta relevo/, desplegada en Vercel): el Ministerio solo acepta conexiones
+// desde la UE y GitHub Actions está en EE. UU. Se configura con los secretos RELEVO_URL y RELEVO_TOKEN.
+async function porRelevo(errores) {
+  const base = (process.env.RELEVO_URL || '').replace(/\/+$/, ''), clave = process.env.RELEVO_TOKEN;
+  if (!base || !clave) return null;
+  for (let intento = 1; intento <= 2; intento++) {
+    try {
+      const res = await fetch(`${base}/api/ministerio?ruta=EstacionesTerrestres/`, {
+        headers: { Authorization: `Bearer ${clave}` }, signal: AbortSignal.timeout(90_000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      const datos = JSON.parse(gunzipSync(Buffer.from(await res.arrayBuffer())).toString('utf8'));
+      console.log(`Descargado a través del relevo (${res.headers.get('x-origen')})`);
+      return datos;
+    } catch (e) {
+      errores.push(`relevo (${intento}): ${e.cause?.code || e.message}`);
+      await new Promise(r => setTimeout(r, 5000));
+    }
+  }
+  return null;
+}
+
 async function descargar() {
   const errores = [];
+  const relevo = await porRelevo(errores);
+  if (relevo) return relevo;
   for (const url of FUENTES) {
     for (let intento = 1; intento <= 2; intento++) {
       try {

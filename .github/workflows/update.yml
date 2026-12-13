@@ -28,6 +28,9 @@ jobs:
 
       - name: Descargar precios del Ministerio
         run: node scripts/update.mjs
+        env:
+          RELEVO_URL: ${{ secrets.RELEVO_URL }}
+          RELEVO_TOKEN: ${{ secrets.RELEVO_TOKEN }}
 
       - name: Guardar cambios
         run: |
