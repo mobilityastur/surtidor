@@ -38,7 +38,7 @@ const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().repla
 const num = s => { if (s == null || s === '') return null; const v = parseFloat(String(s).replace(',', '.')); return Number.isFinite(v) ? v : null; };
 const r3 = v => Math.round(v * 1000) / 1000;
 
-// Relevo en Fráncfort (carpeta relevo/, desplegada en Vercel): el Ministerio solo acepta conexiones
+// Relevo en Fráncfort (repositorio junamar/surtidor-relevo, desplegado en Vercel): el Ministerio solo acepta conexiones
 // desde la UE y GitHub Actions está en EE. UU. Se configura con los secretos RELEVO_URL y RELEVO_TOKEN.
 async function porRelevo(errores) {
   const base = (process.env.RELEVO_URL || '').replace(/\/+$/, ''), clave = process.env.RELEVO_TOKEN;

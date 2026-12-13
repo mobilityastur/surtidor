@@ -13,7 +13,7 @@ App web con los precios de gasolina, diésel, GLP y GNC en España: un mapa de p
 
 ## Relevo en Europa (Vercel)
 
-Desde diciembre de 2026 el servicio del Ministerio solo acepta conexiones desde la UE, y GitHub Actions se ejecuta en EE. UU. La carpeta `relevo/` es una función de Vercel en Fráncfort (`fra1`) que descarga los precios y los devuelve comprimidos. La actualización la usa si existen los secretos `RELEVO_URL` (la dirección del proyecto en Vercel) y `RELEVO_TOKEN` (la misma clave que la variable `RELEVO_TOKEN` del proyecto en Vercel); si el relevo falla, prueba la conexión directa.
+Desde diciembre de 2026 el servicio del Ministerio solo acepta conexiones desde la UE, y GitHub Actions se ejecuta en EE. UU. El repositorio [junamar/surtidor-relevo](https://github.com/junamar/surtidor-relevo) es una función de Vercel en Fráncfort (`fra1`) que descarga los precios y los devuelve comprimidos. La actualización la usa si existen los secretos `RELEVO_URL` (la dirección del proyecto en Vercel) y `RELEVO_TOKEN` (la misma clave que la variable `RELEVO_TOKEN` del proyecto en Vercel); si el relevo falla, prueba la conexión directa.
 
 ## Criterios
 
