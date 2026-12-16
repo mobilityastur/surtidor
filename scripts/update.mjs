@@ -3,11 +3,11 @@
 //   node scripts/update.mjs fichero.json → usa un fichero local (pruebas)
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, brotliDecompressSync } from 'node:zlib';
 
 const FUENTES = [
+  'https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/',
   'https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/',
-  'https://energia.serviciosmin.gob.es/ServiciosRestCarburantes/PreciosCarburantes/EstacionesTerrestres/',
 ];
 const UA = 'Mozilla/5.0 (Surtidor; github.com/mobilityastur/surtidor)';
 
@@ -33,54 +33,79 @@ const PRINCIPALES = ['g95', 'die', 'g98', 'diep', 'glp', 'gnc'];
 // Sin estos territorios en la referencia nacional: otra fiscalidad (IGIC, IPSI)
 const FUERA_REFERENCIA = new Set(['35', '38', '51', '52']);
 const DIAS_HISTORICO = 120;
+const HEARTBEAT_MIN = 90;
 
 const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 const num = s => { if (s == null || s === '') return null; const v = parseFloat(String(s).replace(',', '.')); return Number.isFinite(v) ? v : null; };
 const r3 = v => Math.round(v * 1000) / 1000;
 
+async function leerResumenPrevio() {
+  try { return JSON.parse(await readFile('data/resumen.json', 'utf8')); } catch { return null; }
+}
+
 // Relevo en Fráncfort (repositorio junamar/surtidor-relevo, desplegado en Vercel): el Ministerio solo acepta conexiones
 // desde la UE y GitHub Actions está en EE. UU. Se configura con los secretos RELEVO_URL y RELEVO_TOKEN.
-async function porRelevo(errores) {
+async function porRelevo(errores, etagPrevio) {
   const base = (process.env.RELEVO_URL || '').replace(/\/+$/, ''), clave = process.env.RELEVO_TOKEN;
   if (!base || !clave) return null;
   for (let intento = 1; intento <= 2; intento++) {
     try {
-      const res = await fetch(`${base}/api/ministerio?ruta=EstacionesTerrestres/`, {
-        headers: { Authorization: `Bearer ${clave}` }, signal: AbortSignal.timeout(90_000),
+      const headers = { Authorization: `Bearer ${clave}` };
+      if (etagPrevio) headers['If-None-Match'] = etagPrevio;
+      const res = await fetch(`${base}/api/ministerio?ruta=EstacionesTerrestres/&limpio=1&comp=br`, {
+        headers, signal: AbortSignal.timeout(70_000),
       });
+      const avisos = res.headers.get('x-errores');
+      if (avisos) console.warn(`Aviso relevo: ${avisos}`);
+      if (res.status === 304) {
+        const origen = res.headers.get('x-origen') || 'relevo';
+        console.log(`Sin cambios en el Ministerio (${origen}, HTTP 304)`);
+        return { sinCambios: true, etag: res.headers.get('etag') || etagPrevio || null };
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-      const datos = JSON.parse(gunzipSync(Buffer.from(await res.arrayBuffer())).toString('utf8'));
-      console.log(`Descargado a través del relevo (${res.headers.get('x-origen')})`);
-      return datos;
+      const buf = Buffer.from(await res.arrayBuffer());
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      const raw = ct.includes('brotli') ? brotliDecompressSync(buf) : gunzipSync(buf);
+      const datos = JSON.parse(raw.toString('utf8'));
+      const codec = ct.includes('brotli') ? 'br' : 'gzip';
+      console.log(`Descargado a través del relevo (${res.headers.get('x-origen')}, ${(buf.length / 1024).toFixed(0)} KB ${codec})`);
+      return { datos, etag: res.headers.get('etag') || null };
     } catch (e) {
       errores.push(`relevo (${intento}): ${e.cause?.code || e.message}`);
-      await new Promise(r => setTimeout(r, 5000));
+      if (intento < 2) await new Promise(r => setTimeout(r, 5000));
     }
   }
-  return null;
+  return { fallo: true };
 }
 
-async function descargar() {
+async function descargar(etagPrevio) {
   const errores = [];
-  const relevo = await porRelevo(errores);
-  if (relevo) return relevo;
+  const relevo = await porRelevo(errores, etagPrevio);
+  if (relevo) {
+    if (relevo.fallo) {
+      const err = new Error('No se pudo descargar desde el relevo:\n' + errores.join('\n'));
+      err.descarga = true;
+      throw err;
+    }
+    return relevo;
+  }
   for (const url of FUENTES) {
     for (let intento = 1; intento <= 2; intento++) {
       try {
         const res = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(240_000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return JSON.parse(await res.text());
+        return { datos: JSON.parse(await res.text()), etag: null };
       } catch (e) {
         errores.push(`fetch ${url} (${intento}): ${e.cause?.code || e.message}`);
       }
       // curl usa el almacén de certificados del sistema: sirve de respaldo si falla la verificación TLS de Node
       try {
         const txt = execFileSync('curl', ['-sS', '--fail', '--connect-timeout', '20', '-m', '240', '-H', 'Accept: application/json', '-A', UA, url], { maxBuffer: 256 * 1024 * 1024 }).toString();
-        return JSON.parse(txt);
+        return { datos: JSON.parse(txt), etag: null };
       } catch (e) {
         errores.push(`curl ${url} (${intento}): ${String(e.message).split('\n')[0]}`);
       }
-      await new Promise(r => setTimeout(r, 5000 * intento));
+      if (intento < 2) await new Promise(r => setTimeout(r, 5000 * intento));
     }
   }
   const err = new Error('No se pudo descargar:\n' + errores.join('\n'));
@@ -109,17 +134,41 @@ function estadisticas(lista) {
 
 async function main() {
   const local = process.argv[2];
-  const bruto = local ? JSON.parse(await readFile(local, 'utf8')) : await descargar();
+  const resumenPrevio = await leerResumenPrevio();
+  const tPrev = resumenPrevio?.generado ? Date.parse(resumenPrevio.generado) : NaN;
+  const minDesdePrevio = Number.isFinite(tPrev) ? (Date.now() - tPrev) / 60_000 : Infinity;
+
+  const resp = local
+    ? { datos: JSON.parse(await readFile(local, 'utf8')), etag: null }
+    : await descargar(resumenPrevio?.hash);
+
+  if (resp.sinCambios) {
+    if (resumenPrevio && minDesdePrevio >= HEARTBEAT_MIN) {
+      resumenPrevio.generado = new Date().toISOString();
+      if (resp.etag) resumenPrevio.hash = resp.etag;
+      await writeFile('data/resumen.json', JSON.stringify(resumenPrevio));
+      console.log('Sin cambios de precios; actualizado resumen.json por latido.');
+    }
+    return;
+  }
+
+  const bruto = resp.datos, etag = resp.etag;
   const lista = bruto.ListaEESSPrecio;
   if (!Array.isArray(lista) || lista.length < 1000) throw new Error(`Respuesta inesperada: ${lista?.length ?? 'sin lista'} estaciones`);
 
-  // Relación entre los campos de precio de la respuesta y nuestros productos
+  // Relación entre los campos de precio de la respuesta y nuestros productos (recorriendo estaciones por si faltan campos vacíos)
+  const campoPorNombre = new Map(Object.entries(PRODUCTOS).map(([p, nom]) => [nom, p]));
   const campos = {};
-  for (const k of Object.keys(lista[0])) {
-    if (!/^precio /i.test(k)) continue;
-    const n = norm(k.replace(/^precio /i, ''));
-    const prod = Object.keys(PRODUCTOS).find(p => PRODUCTOS[p] === n);
-    if (prod) campos[prod] = k;
+  const vistas = new Set();
+  for (const est of lista) {
+    for (const k of Object.keys(est)) {
+      if (vistas.has(k)) continue;
+      vistas.add(k);
+      if (!/^precio /i.test(k)) continue;
+      const prod = campoPorNombre.get(norm(k.replace(/^precio /i, '')));
+      if (prod) campos[prod] = k;
+    }
+    if (Object.keys(campos).length === campoPorNombre.size) break;
   }
   const sinCampo = PRINCIPALES.filter(p => !campos[p]);
   if (sinCampo.length) console.warn('Aviso: no aparecen los campos de', sinCampo.join(', '));
@@ -154,16 +203,26 @@ async function main() {
     (porProv[prov] ||= []).push(est);
   }
 
+  if (Object.keys(porProv).length < 50) {
+    throw new Error(`Respuesta incompleta: solo ${Object.keys(porProv).length} provincias`);
+  }
+
   const fecha = bruto.Fecha || '';
-  const resumen = { fecha, generado: new Date().toISOString(), nacional: {}, provincias: {} };
+  const resumen = {
+    fecha,
+    generado: new Date().toISOString(),
+    ...(etag ? { hash: etag } : {}),
+    nacional: {},
+    provincias: {},
+  };
   const todasRef = Object.fromEntries(PRINCIPALES.map(p => [p, []]));
 
   // Precios de la actualización anterior, para saber qué ha cambiado
-  let fechaAnterior = null;
-  try { fechaAnterior = JSON.parse(await readFile('data/resumen.json', 'utf8')).fecha; } catch {}
+  const fechaAnterior = resumenPrevio?.fecha ?? null;
   const cambios = {};
 
   await mkdir('data/prov', { recursive: true });
+  let provsCambiadas = 0;
   for (const [prov, ests] of Object.entries(porProv)) {
     let previos = {};
     try { previos = Object.fromEntries(JSON.parse(await readFile(`data/prov/${prov}.json`, 'utf8')).e.map(e => [e.id, e.p])); } catch {}
@@ -185,15 +244,20 @@ async function main() {
       if (!FUERA_REFERENCIA.has(prov)) todasRef[prod].push(...vals);
     }
     resumen.provincias[prov] = info;
-    await escribirSiCambia(`data/prov/${prov}.json`, JSON.stringify({ prov, e: ests }));
+    if (await escribirSiCambia(`data/prov/${prov}.json`, JSON.stringify({ prov, e: ests }))) provsCambiadas++;
   }
   for (const prod of PRINCIPALES) {
     const s = estadisticas(todasRef[prod]);
     if (s) resumen.nacional[prod] = s;
   }
-  await writeFile('data/resumen.json', JSON.stringify(resumen));
+
   // Gasolineras cuyo precio ha cambiado respecto a la actualización anterior: { id: { prov, c: { prod: [antes, ahora] } } }
-  await writeFile('data/cambios.json', JSON.stringify({ fecha, anterior: fechaAnterior, n: Object.keys(cambios).length, cambios }));
+  const hayCambiosPrecio = Object.keys(cambios).length > 0;
+  let faltaCambios = false;
+  try { await readFile('data/cambios.json', 'utf8'); } catch { faltaCambios = true; }
+  if (hayCambiosPrecio || faltaCambios) {
+    await writeFile('data/cambios.json', JSON.stringify({ fecha, anterior: fechaAnterior, n: Object.keys(cambios).length, cambios }));
+  }
 
   // Histórico diario de medianas (se sobrescribe el día en curso)
   let hist = { dias: {} };
@@ -208,15 +272,20 @@ async function main() {
   hist.dias[hoy] = dia;
   const claves = Object.keys(hist.dias).sort().slice(-DIAS_HISTORICO);
   hist.dias = Object.fromEntries(claves.map(k => [k, hist.dias[k]]));
-  await writeFile('data/historico.json', JSON.stringify(hist));
+  const histCambio = await escribirSiCambia('data/historico.json', JSON.stringify(hist));
+
+  if (provsCambiadas > 0 || hayCambiosPrecio || histCambio || !resumenPrevio || (etag && resumenPrevio.hash !== etag) || minDesdePrevio >= HEARTBEAT_MIN) {
+    await writeFile('data/resumen.json', JSON.stringify(resumen));
+  }
 
   const n = Object.values(porProv).reduce((a, b) => a + b.length, 0);
   console.log(`${fecha}: ${n} estaciones en ${Object.keys(porProv).length} provincias. ${Object.keys(cambios).length} con cambios. Mediana 95: ${resumen.nacional.g95?.med} · diésel: ${resumen.nacional.die?.med}`);
 }
 
 async function escribirSiCambia(ruta, txt) {
-  try { if ((await readFile(ruta, 'utf8')) === txt) return; } catch {}
+  try { if ((await readFile(ruta, 'utf8')) === txt) return false; } catch {}
   await writeFile(ruta, txt);
+  return true;
 }
 
 // Si el Ministerio no responde se conservan los últimos datos y la ejecución termina bien, para no mandar
@@ -229,7 +298,7 @@ async function fallo(e) {
   try { horas = (Date.now() - Date.parse(JSON.parse(await readFile('data/resumen.json', 'utf8')).generado)) / 3_600_000; } catch {}
   const madrid = new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(new Date());
   const h = +madrid.find(p => p.type === 'hour').value, min = +madrid.find(p => p.type === 'minute').value;
-  const avisar = (horas >= 6 && horas < 6.5) || (horas >= 6 && h === 9 && min < 30);
+  const avisar = (horas >= 6 && horas < 6.75) || (horas >= 6 && h === 9 && min < 30);
   const texto = `El servicio del Ministerio no responde. Los datos publicados tienen ${horas === Infinity ? '?' : horas.toFixed(1)} h.`;
   if (avisar) { console.log(`::error::${texto}`); process.exit(1); }
   console.log(`::warning::${texto} Se mantienen los últimos datos.`);

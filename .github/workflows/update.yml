@@ -21,18 +21,45 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 10
+
+      - name: Comprobar si el respaldo horario es necesario
+        id: check
+        if: github.event_name == 'schedule'
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os
+          skip = False
+          try:
+              with open("data/resumen.json", encoding="utf-8") as f:
+                  gen = json.load(f).get("generado")
+              if gen:
+                  dt = datetime.datetime.fromisoformat(gen.replace("Z", "+00:00"))
+                  mins = (datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds() / 60
+                  print(f"Última generación hace {mins:.1f} min")
+                  if mins < 45:
+                      skip = True
+          except Exception as e:
+              print(f"No se pudo leer data/resumen.json: {e}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"skip={'true' if skip else 'false'}\n")
+          PY
 
       - uses: actions/setup-node@v5
+        if: steps.check.outputs.skip != 'true'
         with:
           node-version: 22
 
       - name: Descargar precios del Ministerio
+        if: steps.check.outputs.skip != 'true'
         run: node scripts/update.mjs
         env:
           RELEVO_URL: ${{ secrets.RELEVO_URL }}
           RELEVO_TOKEN: ${{ secrets.RELEVO_TOKEN }}
 
       - name: Guardar cambios
+        if: steps.check.outputs.skip != 'true'
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898213+github-actions[bot]@users.noreply.github.com"
