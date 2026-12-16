@@ -183,7 +183,9 @@ async function main() {
     if (!enEspana(la, lo) && enEspana(lo, la)) [la, lo] = [lo, la];
     if (!enEspana(la, lo)) la = lo = null;
     const p = {};
-    for (const [prod, campo] of Object.entries(campos)) {
+    for (const prod of Object.keys(PRODUCTOS)) {
+      const campo = campos[prod];
+      if (!campo) continue;
       const v = num(e[campo]);
       if (precioValido(prod, v)) p[prod] = r3(v);
     }
